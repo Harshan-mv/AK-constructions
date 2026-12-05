@@ -4,3 +4,6 @@ frontend/.dockerignore
 backend/.env
 backend/node_modules/
 backend/.dockerignore
+backend/.gitignore
+.dockerignore
+
