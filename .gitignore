@@ -6,4 +6,4 @@ backend/node_modules/
 backend/.dockerignore
 backend/.gitignore
 .dockerignore
-
+frontend/.gitignore

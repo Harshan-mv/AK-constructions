@@ -1,13 +1,12 @@
 import axios from 'axios';
 
-// Backend API URL
-const VITE_API_URL = import.meta.env.VITE_API_URL
-  ? `${import.meta.env.VITE_API_URL}/api`
-  : 'https://api.akconstructionbyraju.com/api';
+const API_BASE_URL = import.meta.env.VITE_API_URL
+  ? `${import.meta.env.VITE_API_URL.replace(/\/$/, '')}/api`
+  : '/api';
 
 // Create an instance
 const api = axios.create({
-  baseURL: VITE_API_URL,
+  baseURL: API_BASE_URL,
   headers: { 'Content-Type': 'application/json' },
 });
 
