@@ -5,6 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const connectDB = require('./config/db');
 const { errorHandler, notFound } = require('./middleware/errorMiddleware');
+const { register, metricsMiddleware } = require('./middleware/metricsMiddleware');
 
 // Route imports
 const authRoutes = require('./routes/authRoutes');
@@ -46,8 +47,19 @@ app.use(cors({
 app.set('trust proxy', 1);
 
 // Middleware
+app.use(metricsMiddleware);
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+
+// Prometheus metrics
+app.get('/metrics', async (req, res, next) => {
+  try {
+    res.set('Content-Type', register.contentType);
+    res.end(await register.metrics());
+  } catch (error) {
+    next(error);
+  }
+});
 
 // Static files (uploads)
 app.use('/uploads', express.static(uploadsDir));
