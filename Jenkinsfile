@@ -17,8 +17,6 @@ pipeline {
 
     stages {
 
-        // STAGE 1: CHECKOUT SOURCE CODE
-
         stage('Checkout') {
             steps {
                 checkout scm
@@ -33,9 +31,6 @@ pipeline {
                 echo "Building images for commit: ${IMAGE_TAG}"
             }
         }
-
-
-        // STAGE 2: BUILD DOCKER IMAGES
 
         stage('Build Docker Images') {
             steps {
@@ -52,9 +47,6 @@ pipeline {
                 '''
             }
         }
-
-
-        // STAGE 3: PUSH IMAGES TO DOCKER HUB
 
         stage('Push Images to Docker Hub') {
             steps {
@@ -84,18 +76,15 @@ pipeline {
             }
         }
 
-
-        // STAGE 4: DEPLOY TO APPLICATION EC2
-
         stage('Deploy to Application EC2') {
             steps {
-                sh '''
-                    ssh -i /var/lib/jenkins/ak-jenkins-deploy \
-                        -o IdentitiesOnly=yes \
-                        -o BatchMode=yes \
-                        -o StrictHostKeyChecking=yes \
-                        ${APP_USER}@${APP_HOST} \
-                        "DEPLOY_TAG=${IMAGE_TAG} bash -s" <<'REMOTE_SCRIPT'
+                sshagent(credentials: ['ak-ec2-ssh']) {
+                    sh '''
+                        ssh -o IdentitiesOnly=yes \
+                            -o BatchMode=yes \
+                            -o StrictHostKeyChecking=yes \
+                            ${APP_USER}@${APP_HOST} \
+                            "DEPLOY_TAG=${IMAGE_TAG} bash -s" <<'REMOTE_SCRIPT'
 
 set -e
 
@@ -107,7 +96,6 @@ FRONTEND_CONTAINER="ak-front-cont"
 
 NETWORK="ak_ak-private"
 ENV_FILE="/home/ubuntu/ak/backend/.env"
-
 
 echo "===================================="
 echo "Running deployment preflight checks"
@@ -135,14 +123,12 @@ docker inspect "$FRONTEND_CONTAINER" >/dev/null || {
 
 echo "Preflight checks passed."
 
-
 echo "===================================="
 echo "Saving current application images"
 echo "===================================="
 
 OLD_BACKEND=$(docker inspect --format='{{.Image}}' "$BACKEND_CONTAINER")
 OLD_FRONTEND=$(docker inspect --format='{{.Image}}' "$FRONTEND_CONTAINER")
-
 
 echo "===================================="
 echo "Pulling new Docker images"
@@ -151,18 +137,13 @@ echo "===================================="
 docker pull "${BACKEND_IMAGE}:${DEPLOY_TAG}"
 docker pull "${FRONTEND_IMAGE}:${DEPLOY_TAG}"
 
-
 echo "===================================="
 echo "Stopping existing containers"
 echo "===================================="
 
 docker rm -f "$BACKEND_CONTAINER" "$FRONTEND_CONTAINER"
 
-
-# ROLLBACK FUNCTION
-
 rollback() {
-
     echo "===================================="
     echo "DEPLOYMENT FAILED - STARTING ROLLBACK"
     echo "===================================="
@@ -170,8 +151,6 @@ rollback() {
     docker rm -f "$BACKEND_CONTAINER" "$FRONTEND_CONTAINER" 2>/dev/null || true
 
     ROLLBACK_FAILED=0
-
-    echo "Restoring previous backend..."
 
     docker run -d \
         --name "$BACKEND_CONTAINER" \
@@ -183,9 +162,6 @@ rollback() {
         -e NODE_ENV=production \
         "$OLD_BACKEND" || ROLLBACK_FAILED=1
 
-
-    echo "Restoring previous frontend..."
-
     docker run -d \
         --name "$FRONTEND_CONTAINER" \
         --network "$NETWORK" \
@@ -193,7 +169,6 @@ rollback() {
         --restart unless-stopped \
         -p 80:80 \
         "$OLD_FRONTEND" || ROLLBACK_FAILED=1
-
 
     if [ "$ROLLBACK_FAILED" -eq 0 ]; then
         echo "Previous containers have been restored."
@@ -203,9 +178,6 @@ rollback() {
         echo "Manual intervention is required."
     fi
 }
-
-
-# START NEW BACKEND
 
 echo "===================================="
 echo "Starting new backend container"
@@ -225,9 +197,6 @@ if ! docker run -d \
     exit 1
 fi
 
-
-# START NEW FRONTEND
-
 echo "===================================="
 echo "Starting new frontend container"
 echo "===================================="
@@ -243,9 +212,6 @@ if ! docker run -d \
     rollback
     exit 1
 fi
-
-
-# APPLICATION HEALTH CHECK
 
 echo "===================================="
 echo "Checking application health"
@@ -263,20 +229,14 @@ for attempt in $(seq 1 12); do
     fi
 
     echo "Health check attempt ${attempt}/12 failed."
-    echo "Waiting 5 seconds..."
-
     sleep 5
 done
 
-
 if [ "$HEALTHY" -ne 1 ]; then
-
     echo "Application health check failed."
-
     rollback
     exit 1
 fi
-
 
 echo "===================================="
 echo "DEPLOYMENT SUCCESSFUL"
@@ -285,16 +245,13 @@ echo "===================================="
 docker ps --filter "name=ak-back"
 
 REMOTE_SCRIPT
-                '''
+                    '''
+                }
             }
         }
     }
 
-
-    // POST-BUILD ACTIONS
-
     post {
-
         success {
             echo 'CI/CD pipeline completed successfully.'
         }
