@@ -1,3 +1,4 @@
+```groovy
 pipeline {
     agent any
 
@@ -10,24 +11,32 @@ pipeline {
     environment {
         BACKEND_IMAGE  = 'hv754310/ak-const-backend'
         FRONTEND_IMAGE = 'hv754310/ak-const-frontend'
-        APP_HOST       = '172.31.0.109'
-        APP_USER       = 'ubuntu'
+
+        APP_HOST = '172.31.0.109'
+        APP_USER = 'ubuntu'
     }
 
     stages {
 
+        // STAGE 1: CHECKOUT SOURCE CODE
+
         stage('Checkout') {
             steps {
                 checkout scm
+
                 script {
                     env.IMAGE_TAG = sh(
                         script: 'git rev-parse HEAD',
                         returnStdout: true
                     ).trim()
                 }
+
                 echo "Building images for commit: ${IMAGE_TAG}"
             }
         }
+
+
+        // STAGE 2: BUILD DOCKER IMAGES
 
         stage('Build Docker Images') {
             steps {
@@ -45,6 +54,9 @@ pipeline {
             }
         }
 
+
+        // STAGE 3: PUSH IMAGES TO DOCKER HUB
+
         stage('Push Images to Docker Hub') {
             steps {
                 withCredentials([
@@ -56,6 +68,7 @@ pipeline {
                 ]) {
                     sh '''
                         set +x
+
                         echo "$DOCKERHUB_TOKEN" | docker login \
                             -u "$DOCKERHUB_USER" \
                             --password-stdin
@@ -72,14 +85,18 @@ pipeline {
             }
         }
 
+
+        // STAGE 4: DEPLOY TO APPLICATION EC2
+
         stage('Deploy to Application EC2') {
             steps {
-                sshagent(credentials: ['ak-ec2-ssh']) {
-                    sh '''
-                        ssh -o BatchMode=yes \
-                            -o StrictHostKeyChecking=yes \
-                            ${APP_USER}@${APP_HOST} \
-                            "DEPLOY_TAG=${IMAGE_TAG} bash -s" <<'REMOTE_SCRIPT'
+                sh '''
+                    ssh -i /var/lib/jenkins/ak-jenkins-deploy \
+                        -o IdentitiesOnly=yes \
+                        -o BatchMode=yes \
+                        -o StrictHostKeyChecking=yes \
+                        ${APP_USER}@${APP_HOST} \
+                        "DEPLOY_TAG=${IMAGE_TAG} bash -s" <<'REMOTE_SCRIPT'
 
 set -e
 
@@ -92,7 +109,10 @@ FRONTEND_CONTAINER="ak-front-cont"
 NETWORK="ak_ak-private"
 ENV_FILE="/home/ubuntu/ak/backend/.env"
 
-echo "Running deployment preflight checks..."
+
+echo "===================================="
+echo "Running deployment preflight checks"
+echo "===================================="
 
 test -s "$ENV_FILE" || {
     echo "ERROR: Backend environment file is missing or empty."
@@ -116,26 +136,43 @@ docker inspect "$FRONTEND_CONTAINER" >/dev/null || {
 
 echo "Preflight checks passed."
 
-echo "Saving current application image IDs..."
+
+echo "===================================="
+echo "Saving current application images"
+echo "===================================="
 
 OLD_BACKEND=$(docker inspect --format='{{.Image}}' "$BACKEND_CONTAINER")
 OLD_FRONTEND=$(docker inspect --format='{{.Image}}' "$FRONTEND_CONTAINER")
 
-echo "Pulling new application images..."
+
+echo "===================================="
+echo "Pulling new Docker images"
+echo "===================================="
 
 docker pull "${BACKEND_IMAGE}:${DEPLOY_TAG}"
 docker pull "${FRONTEND_IMAGE}:${DEPLOY_TAG}"
 
-echo "Stopping existing application containers..."
+
+echo "===================================="
+echo "Stopping existing containers"
+echo "===================================="
 
 docker rm -f "$BACKEND_CONTAINER" "$FRONTEND_CONTAINER"
 
+
+# ROLLBACK FUNCTION
+
 rollback() {
-    echo "Deployment failed. Attempting rollback..."
+
+    echo "===================================="
+    echo "DEPLOYMENT FAILED - STARTING ROLLBACK"
+    echo "===================================="
 
     docker rm -f "$BACKEND_CONTAINER" "$FRONTEND_CONTAINER" 2>/dev/null || true
 
     ROLLBACK_FAILED=0
+
+    echo "Restoring previous backend..."
 
     docker run -d \
         --name "$BACKEND_CONTAINER" \
@@ -147,6 +184,9 @@ rollback() {
         -e NODE_ENV=production \
         "$OLD_BACKEND" || ROLLBACK_FAILED=1
 
+
+    echo "Restoring previous frontend..."
+
     docker run -d \
         --name "$FRONTEND_CONTAINER" \
         --network "$NETWORK" \
@@ -155,14 +195,22 @@ rollback() {
         -p 80:80 \
         "$OLD_FRONTEND" || ROLLBACK_FAILED=1
 
+
     if [ "$ROLLBACK_FAILED" -eq 0 ]; then
-        echo "Previous containers have been restored. Verify application health."
+        echo "Previous containers have been restored."
+        echo "Please verify application health."
     else
-        echo "WARNING: Rollback was incomplete. Manual intervention is required."
+        echo "WARNING: Rollback was incomplete."
+        echo "Manual intervention is required."
     fi
 }
 
-echo "Starting new backend..."
+
+# START NEW BACKEND
+
+echo "===================================="
+echo "Starting new backend container"
+echo "===================================="
 
 if ! docker run -d \
     --name "$BACKEND_CONTAINER" \
@@ -173,11 +221,17 @@ if ! docker run -d \
     -e PORT=5000 \
     -e NODE_ENV=production \
     "${BACKEND_IMAGE}:${DEPLOY_TAG}"; then
+
     rollback
     exit 1
 fi
 
-echo "Starting new frontend..."
+
+# START NEW FRONTEND
+
+echo "===================================="
+echo "Starting new frontend container"
+echo "===================================="
 
 if ! docker run -d \
     --name "$FRONTEND_CONTAINER" \
@@ -186,42 +240,62 @@ if ! docker run -d \
     --restart unless-stopped \
     -p 80:80 \
     "${FRONTEND_IMAGE}:${DEPLOY_TAG}"; then
+
     rollback
     exit 1
 fi
 
-echo "Checking application health..."
+
+# APPLICATION HEALTH CHECK
+
+echo "===================================="
+echo "Checking application health"
+echo "===================================="
 
 HEALTHY=0
 
 for attempt in $(seq 1 12); do
+
     if docker exec "$FRONTEND_CONTAINER" \
         wget -qO- http://127.0.0.1/api/health >/dev/null 2>&1; then
+
         HEALTHY=1
         break
     fi
 
-    echo "Health check attempt ${attempt}/12 failed. Waiting 5 seconds..."
+    echo "Health check attempt ${attempt}/12 failed."
+    echo "Waiting 5 seconds..."
+
     sleep 5
 done
 
+
 if [ "$HEALTHY" -ne 1 ]; then
+
     echo "Application health check failed."
+
     rollback
     exit 1
 fi
 
-echo "Deployment successful!"
+
+echo "===================================="
+echo "DEPLOYMENT SUCCESSFUL"
+echo "===================================="
+
 docker ps --filter "name=ak-back"
 
 REMOTE_SCRIPT
-                    '''
-                }
+                '''
             }
         }
     }
 
+
+    // POST-BUILD ACTIONS
+
     post {
+
         success {
             echo 'CI/CD pipeline completed successfully.'
         }
@@ -235,3 +309,4 @@ REMOTE_SCRIPT
         }
     }
 }
+
