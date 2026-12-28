@@ -80,8 +80,7 @@ pipeline {
             steps {
                 sshagent(credentials: ['ak-ec2-ssh']) {
                     sh '''
-                        ssh -o IdentitiesOnly=yes \
-                            -o BatchMode=yes \
+                        ssh -o BatchMode=yes \
                             -o StrictHostKeyChecking=yes \
                             ${APP_USER}@${APP_HOST} \
                             "DEPLOY_TAG=${IMAGE_TAG} bash -s" <<'REMOTE_SCRIPT'
@@ -265,4 +264,3 @@ REMOTE_SCRIPT
         }
     }
 }
-
